@@ -1,7 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { verifySession } from '@/lib/dal'
+import { requireRol } from '@/lib/dal'
 import { mensajeError, tx } from '@/lib/db'
 
 export interface DatosProveedor {
@@ -22,7 +22,7 @@ export interface DatosProveedor {
 type Resultado = { ok?: true; error?: string; id?: string }
 
 export async function guardarProveedor(d: DatosProveedor, id?: string): Promise<Resultado> {
-  await verifySession()
+  await requireRol('dueno')
   if (!d.nombre.trim()) return { error: 'Falta el nombre del proveedor.' }
   if (d.demora_prometida_horas != null && d.demora_prometida_horas < 0) return { error: 'La demora no puede ser negativa.' }
 
@@ -61,7 +61,7 @@ export async function guardarProveedor(d: DatosProveedor, id?: string): Promise<
 }
 
 export async function toggleProveedor(id: string, activo: boolean): Promise<Resultado> {
-  await verifySession()
+  await requireRol('dueno')
   try {
     await tx(c => c.query('update proveedores set activo = $2 where id = $1', [id, activo]))
     revalidatePath('/', 'layout')
@@ -73,7 +73,7 @@ export async function toggleProveedor(id: string, activo: boolean): Promise<Resu
 
 // Carga o actualiza el precio de lista de un insumo para un proveedor (por unidad de compra)
 export async function guardarPrecio(proveedorId: string, insumoId: string, precio: number, nota: string | null): Promise<Resultado> {
-  await verifySession()
+  await requireRol('dueno')
   if (!insumoId) return { error: 'Elegí el insumo.' }
   if (!(precio >= 0)) return { error: 'El precio no es válido.' }
   try {
@@ -91,7 +91,7 @@ export async function guardarPrecio(proveedorId: string, insumoId: string, preci
 
 // Saca un insumo de la lista de un proveedor (deja de compararse). Las compras hechas no se tocan.
 export async function quitarDeLista(proveedorId: string, insumoId: string): Promise<Resultado> {
-  await verifySession()
+  await requireRol('dueno')
   try {
     await tx(c => c.query(
       `delete from precios_proveedor where proveedor_id = $1 and insumo_id = $2`,

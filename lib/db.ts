@@ -1,12 +1,20 @@
 import 'server-only'
+import { createRequire } from 'node:module'
 import { Pool, PoolClient, types } from 'pg'
+
+const require = createRequire(import.meta.url)
+const parseFechaPg = require('postgres-date') as (v: string) => Date | number | null
 
 // numeric y bigint llegan como string por defecto: los pasamos a number.
 types.setTypeParser(1700, (v: string) => parseFloat(v))
 types.setTypeParser(20, (v: string) => parseInt(v, 10))
 // timestamptz → string ISO (se puede pasar tal cual a componentes de cliente)
-const parseTimestamptz = types.getTypeParser(1184)
-types.setTypeParser(1184, (v: string) => (parseTimestamptz(v) as Date).toISOString())
+// El valor llega como texto de Postgres ("2026-10-18 11:38:33.756+00").
+// No encadenar types.getTypeParser: en recarga en caliente ya no es el original.
+types.setTypeParser(1184, (v: string) => {
+  const parsed = parseFechaPg(v)
+  return parsed instanceof Date ? parsed.toISOString() : String(v)
+})
 // date → 'YYYY-MM-DD'
 types.setTypeParser(1082, (v: string) => v)
 

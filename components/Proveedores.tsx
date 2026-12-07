@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation'
 import { guardarPrecio, guardarProveedor, quitarDeLista, toggleProveedor, type DatosProveedor } from '@/app/actions/proveedores'
 import { fecha, num, pesos } from '@/lib/formato'
 import { Campo, MensajeError, Modal } from '@/components/ui'
+import BotonEliminar from '@/components/BotonEliminar'
+import { eliminarProveedor } from '@/app/actions/eliminar'
 
 export interface ProveedorEditable extends DatosProveedor {
   id: string
@@ -119,9 +121,12 @@ function ProveedorModal({ proveedor, onClose, onSaved }: { proveedor: ProveedorE
         <MensajeError error={error} />
         <div className="flex justify-between gap-2">
           {proveedor ? (
-            <button onClick={cambiarActivo} disabled={guardando} className="text-xs text-[var(--ink-soft)] hover:text-[var(--danger)]">
-              {proveedor.activo ? 'Dar de baja' : 'Reactivar'}
-            </button>
+            <div className="flex flex-col items-start gap-1.5">
+              <button onClick={cambiarActivo} disabled={guardando} className="text-xs text-[var(--ink-soft)] hover:text-[var(--danger)]">
+                {proveedor.activo ? 'Dar de baja' : 'Reactivar'}
+              </button>
+              <BotonEliminar que={`«${proveedor.nombre}»`} destino="/proveedores" accion={() => eliminarProveedor(proveedor.id)} />
+            </div>
           ) : <span />}
           <div className="flex gap-2">
             <button onClick={onClose} className="btn">Cancelar</button>

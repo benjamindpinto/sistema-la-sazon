@@ -245,6 +245,24 @@ from (values
 ) as v(n, nombre, direccion);
 
 -- ---------------------------------------------------------------------------
+-- Promos de ejemplo (el local define las suyas desde Menú y recetas).
+-- Stock y costo salen de las recetas de lo que incluyen.
+-- ---------------------------------------------------------------------------
+insert into productos (categoria, nombre, descripcion, precio_simple) values
+  ('promo', 'Dúo La Sazón',     '2 hamburguesas La Sazón simples', 21000),
+  ('promo', 'Burger + Pizzita', 'Clásica doble + Muzza Simple de 4 porciones', 23500);
+
+insert into promo_items (promo_id, producto_id, tamano, cantidad, orden)
+select pr.id, p.id, v.tamano, v.cant, v.orden
+from (values
+  ('Dúo La Sazón',     'La Sazón',     'simple', 2, 0),
+  ('Burger + Pizzita', 'Clásica',      'doble',  1, 0),
+  ('Burger + Pizzita', 'Muzza Simple', 'simple', 1, 1)
+) as v(promo, producto, tamano, cant, orden)
+join productos pr on pr.categoria = 'promo' and pr.nombre = v.promo
+join productos p on p.categoria <> 'promo' and p.nombre = v.producto;
+
+-- ---------------------------------------------------------------------------
 -- 30 días de operación: compras a proveedores (por la mañana) y ventas (a la noche).
 -- Cada venta pasa por procesar_pedido(), igual que desde el panel: descuenta stock
 -- según receta y evalúa el premio de fidelidad.
@@ -286,6 +304,7 @@ declare
   v_qty       numeric;
   v_items     integer;
   v_r         numeric;
+  v_r2        numeric;
 begin
   perform setseed(0.42);
 
@@ -422,7 +441,7 @@ begin
 
       v_estado := case
         when d = 0 and k = n then 'en_preparacion'
-        when d = 0 and k = n - 1 then 'confirmado'
+        when d = 0 and k = n - 1 then 'en_preparacion'
         when d > 0 and random() < 0.05 then 'cancelado'
         else 'entregado'
       end;
@@ -435,12 +454,15 @@ begin
 
       v_lineas := 1 + (case when random() < 0.45 then 1 else 0 end) + (case when random() < 0.12 then 1 else 0 end);
       for l in 1..v_lineas loop
+        v_r2 := random();
         select * into v_prod from productos
-        where activo and categoria = case when random() < 0.7 then 'hamburguesa' else 'pizzita' end
+        where activo and categoria = case when v_r2 < 0.06 then 'promo' when v_r2 < 0.72 then 'hamburguesa' else 'pizzita' end
         order by random() limit 1;
 
         v_r := random();
-        if v_prod.categoria = 'hamburguesa' then
+        if v_prod.categoria = 'promo' then
+          v_tam := 'simple';
+        elsif v_prod.categoria = 'hamburguesa' then
           v_tam := case when v_r < 0.3 then 'simple' when v_r < 0.8 then 'doble' else 'triple' end;
         else
           v_tam := case when v_r < 0.5 then 'simple' else 'doble' end;
@@ -501,3 +523,46 @@ from (values
   ('Tomate', 400, 'Golpeados', 6)
 ) as v(nombre, cant, nota, dias)
 join insumos i on i.nombre = v.nombre;
+
+-- Extras de caja: el mismo insumo del stock, con precio de venta al armar.
+insert into agregados (insumo_id, para, precio, grupo, capa, cobrar_por_defecto)
+select i.id, v.para, v.precio, v.grupo, v.capa, v.cobrar
+from (values
+  ('Salsa triple',       'hamburguesa', 300,  'aderezo', 'salsa_triple',  false),
+  ('Salsa La Sazón',     'hamburguesa', 300,  'aderezo', 'salsa_sazon',   false),
+  ('Salsa barbacoa',     'hamburguesa', 300,  'aderezo', 'bbq',           false),
+  ('Mostaza y ketchup',  'hamburguesa', 0,    'aderezo', 'mostaza',       false),
+  ('Cheddar en fetas',   'hamburguesa', 800,  'extra',   'cheddar',       true),
+  ('Panceta ahumada',    'hamburguesa', 1200, 'extra',   'panceta',       true),
+  ('Huevo',              'hamburguesa', 700,  'extra',   'huevo',         true),
+  ('Lechuga',            'hamburguesa', 400,  'topping', 'lechuga',       true),
+  ('Tomate',             'hamburguesa', 400,  'topping', 'tomate',        true),
+  ('Cebolla morada',     'hamburguesa', 300,  'topping', 'cebolla_morada', true),
+  ('Cebolla',            'hamburguesa', 300,  'topping', 'cebolla',       true),
+  ('Aros de cebolla',    'hamburguesa', 900,  'topping', 'aros',          true),
+  ('Cebollita crispy',   'hamburguesa', 700,  'topping', 'crispy',        true),
+  ('Pepinos encurtidos', 'hamburguesa', 400,  'topping', 'pepinos',       true),
+  ('Pepperoni',          'pizzita',     1200, 'extra',   'pepperoni',     true),
+  ('Jamón cocido',       'pizzita',     1000, 'extra',   'jamon',         true),
+  ('Morrones asados',    'pizzita',     800,  'topping', 'morrones',      true),
+  ('Tomates cherry',     'pizzita',     700,  'topping', 'cherry',        true),
+  ('Queso azul',         'pizzita',     1100, 'extra',   'azul',          true),
+  ('Queso parmesano',    'pizzita',     700,  'extra',   'parmesano',     true),
+  ('Muzzarella',         'pizzita',     900,  'extra',   'muzza',         true),
+  ('Panceta ahumada',    'pizzita',     1200, 'extra',   'panceta',       true),
+  ('Cebolla',            'pizzita',     500,  'topping', 'cebolla_pluma', true),
+  ('Nueces',             'pizzita',     800,  'topping', 'nueces',        true),
+  ('Albahaca',           'pizzita',     400,  'topping', 'albahaca',      true),
+  ('Aceite de oliva',    'pizzita',     300,  'aderezo', 'oliva',         true),
+  ('Tomate',             'pizzita',     500,  'topping', 'tomate',        true)
+) as v(nombre, para, precio, grupo, capa, cobrar)
+join insumos i on i.nombre = v.nombre
+on conflict (insumo_id, para) do nothing;
+
+-- Cuánto del insumo lleva cada agregado: lo mismo que usa la receta típica (ej. 2 fetas de panceta).
+update agregados a
+   set cantidad = coalesce((
+     select percentile_disc(0.5) within group (order by ri.cant_simple)
+       from receta_items ri
+      where ri.insumo_id = a.insumo_id and ri.cant_simple > 0
+   ), 1);

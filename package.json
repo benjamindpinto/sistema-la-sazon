@@ -4,14 +4,22 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:local": "set -a && . ./.env.db-local.local && set +a && NEXT_DIST_DIR=.next-local next dev -p 3001",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:reset": "supabase db reset",
+    "db:link": "supabase link --project-ref ejknjptwgrryepxvrjsf",
+    "db:diferencias": "supabase migration list --linked",
+    "db:migracion": "supabase migration new",
     "db:local": "node scripts/db-local.mjs",
     "db:aplicar": "node --env-file=.env.local scripts/aplicar-sql.mjs",
     "usuario:crear": "node --env-file=.env.local scripts/crear-usuario.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "bcryptjs": "^3.0.3",
     "jose": "^6.2.10",
     "next": "16.2.7",

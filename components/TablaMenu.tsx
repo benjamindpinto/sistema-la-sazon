@@ -2,11 +2,12 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { guardarProducto, toggleProducto } from '@/app/actions/menu'
+import { guardarProducto, guardarProductoDesdeForm, toggleProductoDesdeForm } from '@/app/actions/menu'
 import { CATEGORIAS, ORDEN_CATEGORIAS, labelTamano, precioDe, tamanosDe, type Tamano } from '@/lib/catalogo'
 import { pesos } from '@/lib/formato'
 import { Campo, MensajeError, Modal } from '@/components/ui'
+import BotonEliminar from '@/components/BotonEliminar'
+import { eliminarProducto } from '@/app/actions/eliminar'
 
 export interface ProductoMenu {
   id: string
@@ -34,16 +35,25 @@ function costoDe(p: ProductoMenu, t: Tamano) {
   return t === 'simple' ? p.costo_simple : t === 'doble' ? p.costo_doble : p.costo_triple
 }
 
-export default function TablaMenu({ productos }: { productos: ProductoMenu[] }) {
-  const router = useRouter()
-  const [editando, setEditando] = useState<ProductoMenu | 'nuevo' | null>(null)
+const SIN_RECETA = new Set(['bebida', 'acompanamiento', 'postre'])
+
+export default function TablaMenu({
+  productos,
+  contenidoPromo = {},
+  editando = null,
+  nuevo = false,
+  error = null,
+}: {
+  productos: ProductoMenu[]
+  /** Cantidad de productos del menú incluidos en cada promo. */
+  contenidoPromo?: Record<string, number>
+  editando?: ProductoMenu | null
+  nuevo?: boolean
+  error?: string | null
+}) {
   const [verInactivos, setVerInactivos] = useState(true)
   const categorias = ORDEN_CATEGORIAS.filter(c => productos.some(p => p.categoria === c))
-
-  async function cambiarActivo(p: ProductoMenu) {
-    await toggleProducto(p.id, !p.activo)
-    router.refresh()
-  }
+  const abierto = nuevo || editando != null
 
   return (
     <div className="space-y-7">
@@ -51,8 +61,55 @@ export default function TablaMenu({ productos }: { productos: ProductoMenu[] }) 
         <label className="flex items-center gap-1.5 text-xs text-[var(--ink-soft)] cursor-pointer">
           <input type="checkbox" checked={verInactivos} onChange={e => setVerInactivos(e.target.checked)} /> Mostrar productos desactivados
         </label>
-        <button onClick={() => setEditando('nuevo')} className="btn btn-primary">+ Producto</button>
+        <Link href="/menu?nuevo=1" className="btn btn-primary">+ Producto</Link>
       </div>
+
+      {abierto && (
+        <form action={guardarProductoDesdeForm} className="card p-5 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <h2 className="h2">{editando ? `Editar ${editando.nombre}` : 'Nuevo producto'}</h2>
+            <Link href="/menu" className="text-sm link">Cerrar</Link>
+          </div>
+          {editando && <input type="hidden" name="id" value={editando.id} />}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Campo label="Categoría">
+              <select className="input" name="categoria" defaultValue={editando?.categoria ?? 'hamburguesa'}>
+                {ORDEN_CATEGORIAS.map(c => <option key={c} value={c}>{CATEGORIAS[c].label}</option>)}
+              </select>
+            </Campo>
+            <Campo label="Nombre">
+              <input className="input" name="nombre" required defaultValue={editando?.nombre ?? ''} />
+            </Campo>
+          </div>
+          <Campo label="Descripción">
+            <input className="input" name="descripcion" defaultValue={editando?.descripcion ?? ''} placeholder="Ingredientes, como figura en la carta" />
+          </Campo>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Campo label="Precio principal">
+              <input className="input" name="precio_simple" inputMode="decimal" required defaultValue={editando ? String(editando.precio_simple) : ''} />
+            </Campo>
+            <Campo label="Precio doble" ayuda="Vacío = no se vende. En pizzas es la de 8 porciones.">
+              <input className="input" name="precio_doble" inputMode="decimal" defaultValue={editando?.precio_doble != null ? String(editando.precio_doble) : ''} />
+            </Campo>
+            <Campo label="Precio triple" ayuda="Vacío = no se vende.">
+              <input className="input" name="precio_triple" inputMode="decimal" defaultValue={editando?.precio_triple != null ? String(editando.precio_triple) : ''} />
+            </Campo>
+          </div>
+          <MensajeError error={error} />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {editando && (
+              <BotonEliminar
+                className="mr-auto"
+                que={`«${editando.nombre}»`}
+                destino="/menu?aviso=eliminado"
+                accion={() => eliminarProducto(editando.id)}
+              />
+            )}
+            <Link href="/menu" className="btn">Cancelar</Link>
+            <button type="submit" className="btn btn-primary">{editando ? 'Guardar' : 'Crear y cargar receta'}</button>
+          </div>
+        </form>
+      )}
 
       {categorias.map(cat => {
         const items = productos.filter(p => p.categoria === cat && (verInactivos || p.activo))
@@ -68,16 +125,32 @@ export default function TablaMenu({ productos }: { productos: ProductoMenu[] }) 
                     <th>Producto</th>
                     {tamanos.map(t => <th key={t} className="num">{labelTamano(cat, t)}</th>)}
                     <th className="num">Vendidas 30 d</th>
-                    <th>Receta</th>
+                    <th>{cat === 'promo' ? 'Incluye' : 'Receta'}</th>
                     <th>Activo</th>
                     <th></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map(p => (
+                  {items.map(p => {
+                    const nPromo = contenidoPromo[p.id] ?? 0
+                    let chipReceta: { className: string; label: string }
+                    if (p.categoria === 'promo') {
+                      chipReceta = nPromo > 0
+                        ? { className: 'chip-neutral', label: `${nPromo} ${nPromo === 1 ? 'producto' : 'productos'}` }
+                        : { className: 'chip-warn', label: 'Cargar productos' }
+                    } else if (SIN_RECETA.has(p.categoria)) {
+                      chipReceta = { className: 'chip-neutral', label: 'Sin receta' }
+                    } else if (p.insumos_en_receta > 0) {
+                      chipReceta = { className: 'chip-neutral', label: `${p.insumos_en_receta} insumos` }
+                    } else {
+                      chipReceta = { className: 'chip-warn', label: 'Cargar receta' }
+                    }
+                    return (
                     <tr key={p.id} className={p.activo ? '' : 'opacity-50'}>
                       <td className="max-w-[340px]">
-                        <p className="font-medium">{p.nombre}</p>
+                        <Link href={`/menu/${p.id}`} className="font-medium hover:underline hover:text-[var(--gold)] transition-colors">
+                          {p.nombre}
+                        </Link>
                         {p.descripcion && <p className="text-xs text-[var(--ink-soft)] line-clamp-2">{p.descripcion}</p>}
                       </td>
                       {tamanos.map(t => {
@@ -98,18 +171,23 @@ export default function TablaMenu({ productos }: { productos: ProductoMenu[] }) 
                       })}
                       <td className="num tabular">{p.vendidas_30d}</td>
                       <td>
-                        <Link href={`/menu/${p.id}`} className={`chip ${p.insumos_en_receta > 0 ? 'chip-neutral' : 'chip-warn'} hover:underline`}>
-                          {p.insumos_en_receta > 0 ? `${p.insumos_en_receta} insumos` : 'Cargar receta'}
+                        <Link href={`/menu/${p.id}`} className={`chip ${chipReceta.className} hover:underline`}>
+                          {chipReceta.label}
                         </Link>
                       </td>
                       <td>
-                        <button onClick={() => cambiarActivo(p)} className={`chip ${p.activo ? 'chip-ok' : 'chip-neutral'} cursor-pointer`}>{p.activo ? 'Sí' : 'No'}</button>
+                        <form action={toggleProductoDesdeForm}>
+                          <input type="hidden" name="id" value={p.id} />
+                          <input type="hidden" name="activo" value={p.activo ? '0' : '1'} />
+                          <button type="submit" className={`chip ${p.activo ? 'chip-ok' : 'chip-neutral'} cursor-pointer`}>{p.activo ? 'Sí' : 'No'}</button>
+                        </form>
                       </td>
                       <td className="text-right whitespace-nowrap">
-                        <button onClick={() => setEditando(p)} className="btn btn-sm">Editar</button>
+                        <Link href={`/menu?editar=${p.id}`} className="btn btn-sm">Editar</Link>
                       </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -120,14 +198,6 @@ export default function TablaMenu({ productos }: { productos: ProductoMenu[] }) 
       <p className="text-xs text-[var(--ink-soft)]">
         Margen = (precio − costo de receta) ÷ precio. Verde desde 65%, amarillo entre 55% y 65%, rojo debajo. El costo usa el último precio de compra de cada insumo.
       </p>
-
-      {editando && (
-        <ProductoModal
-          producto={editando === 'nuevo' ? null : editando}
-          onClose={() => setEditando(null)}
-          onSaved={(id, nuevo) => { setEditando(null); if (nuevo) router.push(`/menu/${id}`); else router.refresh() }}
-        />
-      )}
     </div>
   )
 }

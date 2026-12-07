@@ -8,6 +8,8 @@ import { fecha, haceCuanto, pesos } from '@/lib/formato'
 import { Barra, Campo, MensajeError, Modal } from '@/components/ui'
 import Paginacion from '@/components/Paginacion'
 import { usePaginacion } from '@/components/usePaginacion'
+import BotonEliminar from '@/components/BotonEliminar'
+import { eliminarCliente } from '@/app/actions/eliminar'
 
 export interface ClienteFila {
   id: string
@@ -105,11 +107,14 @@ export default function ListaClientes({ clientes, programaActivo }: { clientes: 
 }
 
 export function ClienteModal({
+  puedeEliminar = false,
   cliente,
   onClose,
 }: {
   cliente: { id: string; telefono: string; nombre: string | null; direccion_default: string | null; notas?: string | null } | null
   onClose: () => void
+  /** Sólo el dueño puede borrar clientes (y sólo si no tienen pedidos) */
+  puedeEliminar?: boolean
 }) {
   const router = useRouter()
   const [f, setF] = useState({
@@ -139,7 +144,10 @@ export function ClienteModal({
         <Campo label="Dirección"><input className="input" value={f.direccion} onChange={e => setF({ ...f, direccion: e.target.value })} /></Campo>
         <Campo label="Notas"><input className="input" value={f.notas} onChange={e => setF({ ...f, notas: e.target.value })} placeholder="Celíaco, sin cebolla..." /></Campo>
         <MensajeError error={error} />
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {cliente && puedeEliminar && (
+            <BotonEliminar className="mr-auto" que={`a ${cliente.nombre ?? cliente.telefono}`} destino="/clientes" accion={() => eliminarCliente(cliente.id)} />
+          )}
           <button onClick={onClose} className="btn">Cancelar</button>
           <button onClick={guardar} disabled={guardando} className="btn btn-primary">{guardando ? 'Guardando...' : 'Guardar'}</button>
         </div>

@@ -41,11 +41,13 @@ export default function FichaCliente({
   cupones,
   productos,
   plantilla,
+  puedeEliminar = false,
 }: {
   cliente: { id: string; telefono: string; nombre: string | null; direccion_default: string | null; notas: string | null; compras_necesarias: number }
   cupones: CuponCliente[]
   productos: ProductoPremio[]
   plantilla: string | null
+  puedeEliminar?: boolean
 }) {
   const router = useRouter()
   const [editando, setEditando] = useState(false)
@@ -99,7 +101,7 @@ export default function FichaCliente({
       )}
       <div className="px-5 pb-3"><MensajeError error={error} /></div>
 
-      {editando && <ClienteModal cliente={cliente} onClose={() => setEditando(false)} />}
+      {editando && <ClienteModal cliente={cliente} puedeEliminar={puedeEliminar} onClose={() => setEditando(false)} />}
       {dando && <CuponModal clienteId={cliente.id} productos={productos} onClose={() => setDando(false)} onSaved={() => { setDando(false); router.refresh() }} />}
       <ConfirmModal
         open={!!anulando}

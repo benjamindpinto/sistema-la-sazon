@@ -3,11 +3,13 @@
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { anularCompra, crearCompra, marcarPagada, recibirCompra } from '@/app/actions/compras'
-import { MEDIOS_PAGO } from '@/lib/catalogo'
-import { cantidad, duracionHoras, fecha, fechaHora, linkWhatsApp, num, pesos, plural } from '@/lib/formato'
+import { anularCompra, crearCompra, editarCompra, marcarPagada, recibirCompra } from '@/app/actions/compras'
+import { guardarInsumo } from '@/app/actions/stock'
+import { CATEGORIAS_INSUMO, MEDIOS_PAGO, UNIDADES_COMPRA, UNIDADES_STOCK } from '@/lib/catalogo'
+import { cantidad, fechaHora, num, pesos } from '@/lib/formato'
 import { Campo, MensajeError, Modal } from '@/components/ui'
 import ConfirmModal from '@/components/ConfirmModal'
+import { cantidadSugerida, hayQueReponer } from '@/lib/compras-sugeridas'
 
 export interface ItemCompra {
   id: string
@@ -68,16 +70,12 @@ export interface DatosFormCompra {
   precios: { proveedor_id: string; insumo_id: string; precio: number; fecha: string }[]
 }
 
-export function mensajePedido(c: { proveedor_contacto: string | null; items: { nombre: string; cantidad_pedida: number; unidad_compra: string }[] }): string {
-  const lineas = c.items.map(i => `• ${num(i.cantidad_pedida)} ${i.unidad_compra} de ${i.nombre}`).join('\n')
-  return `Hola${c.proveedor_contacto ? ' ' + c.proveedor_contacto : ''}! Te paso el pedido de La Sazón:\n${lineas}\n¿Me confirmás cuándo llega? Gracias!`
-}
-
 export default function Compras({
   compras,
   filtro,
   abrirNueva,
   proveedorInicial,
+  sugerir = false,
   verId,
   form,
 }: {
@@ -85,17 +83,28 @@ export default function Compras({
   filtro: string
   abrirNueva: boolean
   proveedorInicial: string | null
+  /** Abrir la compra nueva con lo que hay que reponer de ese proveedor */
+  sugerir?: boolean
   verId: string | null
   form: DatosFormCompra
 }) {
   const router = useRouter()
   const pathname = usePathname()
   const params = useSearchParams()
+  const [lista, setLista] = useState(compras)
   const [nueva, setNueva] = useState(abrirNueva)
   const [abierta, setAbierta] = useState<string | null>(verId)
-  const [recibiendo, setRecibiendo] = useState<CompraFila | null>(null)
   const [anulando, setAnulando] = useState<CompraFila | null>(null)
+  const [editandoCompra, setEditandoCompra] = useState<CompraFila | null>(null)
   const [aviso, setAviso] = useState<{ texto: string; wa?: string | null } | null>(null)
+
+  // Si el servidor manda datos nuevos (router.refresh / cambio de URL), se reemplaza lo local.
+  const [previo, setPrevio] = useState({ compras, abrirNueva })
+  if (previo.compras !== compras || previo.abrirNueva !== abrirNueva) {
+    setPrevio({ compras, abrirNueva })
+    if (previo.compras !== compras) setLista(compras)
+    if (previo.abrirNueva !== abrirNueva) setNueva(abrirNueva)
+  }
 
   function irA(f: string) {
     const p = new URLSearchParams(params.toString())
@@ -116,9 +125,26 @@ export default function Compras({
     }
   }
 
+  async function sumarAlStock(c: CompraFila) {
+    const r = await recibirCompra(
+      c.id,
+      c.items.map(i => ({ id: i.id, cantidad_recibida: i.cantidad_pedida, precio: i.precio })),
+      null,
+      { pagada: c.pagada, medio_pago: c.medio_pago },
+    )
+    setAviso({ texto: r.error ?? `Compra #${c.numero} sumada al stock.` })
+    router.refresh()
+  }
+
   async function togglePagada(c: CompraFila) {
-    const r = await marcarPagada(c.id, !c.pagada, null)
-    if (r.error) setAviso({ texto: r.error })
+    const next = !c.pagada
+    setLista(prev => prev.map(x => x.id === c.id ? { ...x, pagada: next, medio_pago: next ? x.medio_pago : null } : x))
+    const r = await marcarPagada(c.id, next, null)
+    if (r.error) {
+      setLista(prev => prev.map(x => x.id === c.id ? { ...x, pagada: c.pagada, medio_pago: c.medio_pago } : x))
+      setAviso({ texto: r.error })
+      return
+    }
     router.refresh()
   }
 
@@ -126,69 +152,80 @@ export default function Compras({
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <div className="flex gap-1 bg-[var(--paper-card)] border border-[var(--paper-line)] rounded-lg p-1">
-          {[['todas', 'Últimas'], ['por_recibir', 'Por recibir'], ['sin_pagar', 'Sin pagar']].map(([v, l]) => (
-            <button key={v} onClick={() => irA(v)} className={`px-3 py-1.5 rounded-md text-xs font-medium ${filtro === v ? 'bg-[var(--ink)] text-white' : 'text-[var(--ink-soft)] hover:bg-[var(--paper)]'}`}>
+          {([
+            ['no_pagado', 'No pagado', filtro === 'no_pagado' || filtro === 'sin_pagar'],
+          ] as const).map(([v, l, activo]) => (
+            <button
+              key={v}
+              onClick={() => irA(activo ? 'todas' : v)}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold border ${
+                activo
+                  ? 'bg-[var(--gold)]/15 text-[var(--gold)] border-[var(--gold)]/45'
+                  : 'text-[var(--ink-soft)] border-transparent hover:text-[var(--gold)]'
+              }`}
+            >
               {l}
             </button>
           ))}
         </div>
-        <button onClick={() => setNueva(true)} className="btn btn-primary">+ Nueva compra</button>
+        <Link href="/compras?nueva=1" className="btn btn-primary">+ Nueva compra</Link>
       </div>
 
       {aviso && (
-        <div className="card px-4 py-3 text-sm bg-[var(--ok-bg)] border-[var(--ok)]/30 flex flex-wrap items-center justify-between gap-3">
-          <span>{aviso.texto}</span>
+        <div className={`card px-4 py-3.5 text-sm flex flex-wrap items-center justify-between gap-3 ${
+          aviso.wa ? 'bg-[var(--ok-bg)] border-[var(--ok)]/35' : 'bg-[var(--ok-bg)] border-[var(--ok)]/30'
+        }`}>
+          <div>
+            <p className="font-medium text-[var(--ink)]">{aviso.texto}</p>
+            {aviso.wa && <p className="text-xs text-[var(--ink-soft)] mt-0.5">El stock ya incluye esta compra.</p>}
+          </div>
           <div className="flex gap-2 items-center">
-            {aviso.wa && <a href={aviso.wa} target="_blank" rel="noopener noreferrer" className="btn btn-sm btn-primary">Mandar pedido por WhatsApp</a>}
-            <button onClick={() => setAviso(null)} aria-label="Cerrar aviso" className="px-1">×</button>
+            {aviso.wa && (
+              <a href={aviso.wa} target="_blank" rel="noopener noreferrer" className="btn btn-sm btn-ember">
+                Abrir WhatsApp
+              </a>
+            )}
+            <button onClick={() => setAviso(null)} aria-label="Cerrar aviso" className="px-1 text-[var(--ink-soft)]">×</button>
           </div>
         </div>
       )}
 
       <div className="card overflow-hidden">
-        {compras.length === 0 ? (
+        {lista.length === 0 ? (
           <p className="px-6 py-10 text-center sub">No hay compras para mostrar.</p>
         ) : (
           <ul className="divide-y divide-[var(--paper-line)]">
-            {compras.map(c => {
-              const atrasada = c.estado === 'pedida' && c.demora_prometida_horas != null && c.horas > c.demora_prometida_horas
-              const tarde = c.estado === 'recibida' && c.demora_prometida_horas != null && c.horas > c.demora_prometida_horas
-              const incompleta = c.estado === 'recibida' && c.items.some(i => (i.cantidad_recibida ?? 0) < i.cantidad_pedida)
-              const wa = c.estado === 'pedida' ? linkWhatsApp(c.proveedor_telefono, mensajePedido(c)) : null
+            {lista.map(c => {
               return (
                 <li key={c.id} className={c.estado === 'cancelada' ? 'opacity-55' : ''}>
                   <div className="px-4 md:px-5 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
                     <button onClick={() => setAbierta(abierta === c.id ? null : c.id)} className="flex-1 min-w-[230px] text-left">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs text-[var(--ink-soft)] tabular">#{c.numero}</span>
-                        <span className="text-sm font-semibold">{c.proveedor}</span>
-                        <span className="text-xs text-[var(--ink-soft)]">· pedida {fechaHora(c.pedida_en)}</span>
+                        <span className={`text-sm font-semibold ${c.pagada ? 'line-through text-[var(--ink-soft)]' : ''}`}>{c.proveedor}</span>
+                        <span className="text-xs text-[var(--ink-soft)]">· {fechaHora(c.pedida_en)}</span>
                       </div>
                       <p className="text-xs text-[var(--ink-soft)] mt-0.5 line-clamp-1">
                         {c.items.map(i => `${num(i.cantidad_pedida)} ${i.unidad_compra} ${i.nombre}`).join(', ')}
                       </p>
                     </button>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {c.estado === 'pedida' && (
-                        <span className={`chip ${atrasada ? 'chip-danger' : 'chip-info'}`}>
-                          {atrasada ? `Atrasada · ${duracionHoras(c.horas)}` : `En camino · ${duracionHoras(c.horas)}`}
-                        </span>
-                      )}
-                      {c.estado === 'recibida' && (
-                        <span className={`chip ${tarde ? 'chip-warn' : 'chip-ok'}`}>Llegó en {duracionHoras(c.horas)}</span>
-                      )}
-                      {incompleta && <span className="chip chip-warn">Incompleta</span>}
                       {c.estado === 'cancelada' && <span className="chip chip-danger">Anulada</span>}
                       {c.estado === 'recibida' && (
-                        <button onClick={() => togglePagada(c)} className={`chip ${c.pagada ? 'chip-ok' : 'chip-danger'} cursor-pointer`} title="Cambiar">
-                          {c.pagada ? 'Pagada' : 'Sin pagar'}
+                        <button
+                          onClick={() => togglePagada(c)}
+                          className={`chip ${c.pagada ? 'chip-ok line-through' : 'chip-danger'} cursor-pointer`}
+                          title={c.pagada ? 'Marcar como sin pagar' : 'Marcar como pagada'}
+                        >
+                          {c.pagada ? 'Pagada' : 'No pagado'}
                         </button>
                       )}
                     </div>
-                    <span className="text-sm font-semibold tabular w-24 text-right">{pesos(c.total)}</span>
+                    <span className={`text-sm font-semibold tabular w-24 text-right ${c.pagada ? 'line-through text-[var(--ink-soft)]' : ''}`}>{pesos(c.total)}</span>
                     <div className="flex gap-1.5">
-                      {c.estado === 'pedida' && <button onClick={() => setRecibiendo(c)} className="btn btn-sm btn-primary">Recibir</button>}
-                      {wa && <a href={wa} target="_blank" rel="noopener noreferrer" className="btn btn-sm" title="Mandar el pedido por WhatsApp">WhatsApp</a>}
+                      {c.estado === 'pedida' && (
+                        <button onClick={() => sumarAlStock(c)} className="btn btn-sm btn-primary">Sumar al stock</button>
+                      )}
                     </div>
                   </div>
 
@@ -196,39 +233,36 @@ export default function Compras({
                     <div className="px-4 md:px-5 pb-4 bg-[var(--paper)]/60">
                       <table className="tabla mt-2">
                         <thead>
-                          <tr><th>Insumo</th><th className="num">Pedido</th><th className="num">Recibido</th><th className="num">Precio</th><th className="num">Subtotal</th></tr>
+                          <tr><th>Insumo</th><th className="num">Cantidad</th><th className="num">Precio</th><th className="num">Subtotal</th></tr>
                         </thead>
                         <tbody>
-                          {c.items.map(i => {
-                            const recibido = i.cantidad_recibida ?? (c.estado === 'pedida' ? null : i.cantidad_pedida)
-                            return (
-                              <tr key={i.id}>
-                                <td>
-                                  <Link href={`/stock/${i.insumo_id}`} className="hover:underline">{i.nombre}</Link>
-                                  {i.equivalencia !== 1 && (
-                                    <span className="text-[11px] text-[var(--ink-soft)]"> · {cantidad(i.cantidad_pedida * i.equivalencia, i.unidad)}</span>
-                                  )}
-                                </td>
-                                <td className="num tabular">{num(i.cantidad_pedida)} {i.unidad_compra}</td>
-                                <td className={`num tabular ${recibido != null && recibido < i.cantidad_pedida ? 'text-[var(--warn)] font-semibold' : ''}`}>
-                                  {recibido == null ? '-' : `${num(recibido)} ${i.unidad_compra}`}
-                                </td>
-                                <td className="num tabular">{pesos(i.precio)}</td>
-                                <td className="num tabular">{pesos((recibido ?? i.cantidad_pedida) * i.precio)}</td>
-                              </tr>
-                            )
-                          })}
+                          {c.items.map(i => (
+                            <tr key={i.id}>
+                              <td>
+                                <Link href={`/stock/${i.insumo_id}`} className="hover:underline">{i.nombre}</Link>
+                                {i.equivalencia !== 1 && (
+                                  <span className="text-[11px] text-[var(--ink-soft)]"> · {cantidad(i.cantidad_pedida * i.equivalencia, i.unidad)}</span>
+                                )}
+                              </td>
+                              <td className="num tabular">{num(i.cantidad_pedida)} {i.unidad_compra}</td>
+                              <td className="num tabular">{pesos(i.precio)}</td>
+                              <td className="num tabular">{pesos(i.cantidad_pedida * i.precio)}</td>
+                            </tr>
+                          ))}
                         </tbody>
                       </table>
                       <div className="flex flex-wrap justify-between gap-3 mt-3 text-xs text-[var(--ink-soft)]">
                         <div className="space-y-0.5">
-                          {c.recibida_en && <p>Recibida: {fechaHora(c.recibida_en)}{c.demora_prometida_horas != null ? ` · prometían ${duracionHoras(c.demora_prometida_horas)}` : ''}</p>}
+                          {c.recibida_en && <p>Cargada: {fechaHora(c.recibida_en)}</p>}
                           {c.medio_pago && <p>Pago: {MEDIOS_PAGO[c.medio_pago] ?? c.medio_pago}</p>}
                           {c.comprobante && <p>Comprobante: {c.comprobante}</p>}
                           {c.notas && <p>Notas: {c.notas}</p>}
                         </div>
                         {c.estado !== 'cancelada' && (
-                          <button onClick={() => setAnulando(c)} className="text-[var(--danger)] hover:underline">Anular compra</button>
+                          <div className="flex gap-4">
+                            <button onClick={() => setEditandoCompra(c)} className="link">Editar compra</button>
+                            <button onClick={() => setAnulando(c)} className="text-[var(--danger)] hover:underline">Anular compra</button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -244,21 +278,24 @@ export default function Compras({
         <NuevaCompraModal
           form={form}
           proveedorInicial={proveedorInicial}
+          sugerirInicial={sugerir}
           onClose={cerrarNueva}
           onSaved={(texto, wa) => { cerrarNueva(); setAviso({ texto, wa }); router.refresh() }}
         />
       )}
-      {recibiendo && (
-        <RecibirModal
-          compra={recibiendo}
-          onClose={() => setRecibiendo(null)}
-          onSaved={() => { setRecibiendo(null); setAviso({ texto: `Compra #${recibiendo.numero} recibida. El stock ya se actualizó.` }); router.refresh() }}
+      {editandoCompra && (
+        <NuevaCompraModal
+          form={form}
+          proveedorInicial={editandoCompra.proveedor_id}
+          editar={editandoCompra}
+          onClose={() => setEditandoCompra(null)}
+          onSaved={texto => { setEditandoCompra(null); setAviso({ texto }); router.refresh() }}
         />
       )}
       <ConfirmModal
         open={!!anulando}
         title={`¿Anular la compra #${anulando?.numero}?`}
-        description={anulando?.estado === 'recibida' ? 'Se descuenta del stock lo que había sumado esta compra y los precios que registró dejan de contar en las comparaciones.' : 'La compra queda anulada y deja de figurar como pendiente.'}
+        description="Se descuenta del stock lo que había sumado esta compra."
         confirmLabel="Anular"
         danger
         onCancel={() => setAnulando(null)}
@@ -275,42 +312,106 @@ export default function Compras({
   )
 }
 
+interface InsumoNuevo {
+  categoria: string
+  unidad: string
+  unidad_compra: string
+  equivalencia: string
+}
+
 interface LineaForm {
+  key: string
   insumo_id: string
+  texto: string
   cantidad: string
   precio: string
+  nuevo: InsumoNuevo | null
+}
+
+function lineaVacia(): LineaForm {
+  return { key: crypto.randomUUID(), insumo_id: '', texto: '', cantidad: '', precio: '', nuevo: null }
+}
+
+function categoriaPara(nombre: string): string {
+  const n = nombre.toLowerCase()
+  if (/queso|muzza|cheddar|lácteo|lacteo|leche|crema/.test(n)) return 'Lácteos y quesos'
+  if (/jamón|jamon|fiambre|salame|panceta/.test(n)) return 'Fiambres'
+  if (/carne|pollo|vacío|vacio/.test(n)) return 'Carnes'
+  if (/\bpan\b|masa|bollo/.test(n)) return 'Panificados'
+  if (/tomate|cebolla|lechuga|verdura/.test(n)) return 'Verduras'
+  if (/coca|gaseosa|agua|cerveza|bebida/.test(n)) return 'Bebidas'
+  return 'Otros'
+}
+
+function unidadesPara(compra: string): { unidad: string; equivalencia: string } {
+  if (compra === 'kg') return { unidad: 'g', equivalencia: '1000' }
+  if (compra === 'litro') return { unidad: 'ml', equivalencia: '1000' }
+  if (compra === 'docena') return { unidad: 'unidad', equivalencia: '12' }
+  if (compra === 'maple x30') return { unidad: 'unidad', equivalencia: '30' }
+  return { unidad: 'unidad', equivalencia: '1' }
+}
+
+/** Líneas sugeridas para abrir el formulario ya armado (desde "Qué comprar"). */
+function lineasSugeridasDe(form: DatosFormCompra, provId: string): LineaForm[] {
+  const lista = new Set(form.precios.filter(p => p.proveedor_id === provId).map(p => p.insumo_id))
+  return form.insumos
+    .filter(i => hayQueReponer(i) && (lista.size === 0 || lista.has(i.id)))
+    .map(i => {
+      const p = form.precios.find(x => x.proveedor_id === provId && x.insumo_id === i.id)
+      return {
+        key: `sug-${i.id}`,
+        insumo_id: i.id,
+        texto: i.nombre,
+        cantidad: String(cantidadSugerida(i)),
+        precio: p ? String(p.precio) : String(Math.round(i.costo_unitario * i.equivalencia)),
+        nuevo: null,
+      }
+    })
 }
 
 function NuevaCompraModal({
   form,
   proveedorInicial,
+  sugerirInicial = false,
+  editar = null,
   onClose,
   onSaved,
 }: {
   form: DatosFormCompra
   proveedorInicial: string | null
+  sugerirInicial?: boolean
+  /** Compra existente a corregir (si estaba en el stock, se recalcula) */
+  editar?: CompraFila | null
   onClose: () => void
   onSaved: (texto: string, wa: string | null) => void
 }) {
   const [proveedorId, setProveedorId] = useState(proveedorInicial ?? '')
-  const [lineas, setLineas] = useState<LineaForm[]>([{ insumo_id: '', cantidad: '', precio: '' }])
-  const [yaLlego, setYaLlego] = useState(true)
-  const [pagada, setPagada] = useState(false)
-  const [medioPago, setMedioPago] = useState('transferencia')
-  const [comprobante, setComprobante] = useState('')
-  const [notas, setNotas] = useState('')
+  const [catalogo, setCatalogo] = useState(form.insumos)
+  const [lineas, setLineas] = useState<LineaForm[]>(() => {
+    const vacia = [{ key: 'linea-inicial', insumo_id: '', texto: '', cantidad: '', precio: '', nuevo: null }]
+    if (editar) {
+      return editar.items.map(i => ({
+        key: i.id, insumo_id: i.insumo_id, texto: i.nombre, cantidad: String(i.cantidad_recibida ?? i.cantidad_pedida), precio: String(i.precio), nuevo: null,
+      }))
+    }
+    if (!sugerirInicial || !proveedorInicial) return vacia
+    const sug = lineasSugeridasDe(form, proveedorInicial)
+    return sug.length ? sug : vacia
+  })
+  const [pagada, setPagada] = useState(editar?.pagada ?? false)
+  const [medioPago, setMedioPago] = useState(editar?.medio_pago ?? 'transferencia')
+  const [comprobante, setComprobante] = useState(editar?.comprobante ?? '')
+  const [notas, setNotas] = useState(editar?.notas ?? '')
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const proveedor = form.proveedores.find(p => p.id === proveedorId)
-  const insumosPorId = useMemo(() => new Map(form.insumos.map(i => [i.id, i])), [form.insumos])
+  const insumosPorId = useMemo(() => new Map(catalogo.map(i => [i.id, i])), [catalogo])
   const precioDe = (prov: string, ins: string) => form.precios.find(p => p.proveedor_id === prov && p.insumo_id === ins)
-  const masBarato = (ins: string) => form.precios.filter(p => p.insumo_id === ins).sort((a, b) => a.precio - b.precio)[0]
 
   // insumos que vende este proveedor primero
   const listaProveedor = new Set(form.precios.filter(p => p.proveedor_id === proveedorId).map(p => p.insumo_id))
-  const insumosOrdenados = [...form.insumos].sort((a, b) =>
-    Number(listaProveedor.has(b.id)) - Number(listaProveedor.has(a.id)) || a.nombre.localeCompare(b.nombre))
+  const habituales = catalogo.filter(i => listaProveedor.has(i.id))
 
   function elegirProveedor(id: string) {
     setProveedorId(id)
@@ -325,7 +426,7 @@ function NuevaCompraModal({
     setLineas(prev => prev.map((l, i) => {
       if (i !== idx) return l
       const nueva = { ...l, ...cambios }
-      if (cambios.insumo_id !== undefined) {
+      if (cambios.insumo_id) {
         const ins = insumosPorId.get(cambios.insumo_id)
         const p = precioDe(proveedorId, cambios.insumo_id)
         nueva.precio = p ? String(p.precio) : ins ? String(Math.round(ins.costo_unitario * ins.equivalencia)) : ''
@@ -334,21 +435,29 @@ function NuevaCompraModal({
     }))
   }
 
-  // Sugiere lo que está bajo el mínimo: lo que vende este proveedor (o todo, si no tiene lista)
-  function sugerir() {
-    const candidatos = form.insumos.filter(i =>
-      i.stock_actual + i.en_camino <= i.stock_minimo * 1.2 && (listaProveedor.size === 0 || listaProveedor.has(i.id)))
-    const nuevas: LineaForm[] = candidatos
-      .filter(i => !lineas.some(l => l.insumo_id === i.id))
+  // Sugiere lo que hay que reponer: lo que vende este proveedor (o todo, si no tiene lista)
+  function lineasSugeridas(provId: string, existentes: LineaForm[]): LineaForm[] {
+    const lista = new Set(form.precios.filter(p => p.proveedor_id === provId).map(p => p.insumo_id))
+    return form.insumos
+      .filter(i => hayQueReponer(i) && (lista.size === 0 || lista.has(i.id)))
+      .filter(i => !existentes.some(l => l.insumo_id === i.id))
       .map(i => {
-        const objetivo = Math.max(i.stock_minimo * 2, i.consumo_diario * 4)
-        const falta = Math.max(0, objetivo - i.stock_actual - i.en_camino) / i.equivalencia
-        const cant = ['kg', 'litro'].includes(i.unidad_compra) ? Math.ceil(falta * 2) / 2 : Math.ceil(falta)
-        const p = precioDe(proveedorId, i.id)
-        return { insumo_id: i.id, cantidad: String(Math.max(cant, 1)), precio: p ? String(p.precio) : String(Math.round(i.costo_unitario * i.equivalencia)) }
+        const p = precioDe(provId, i.id)
+        return {
+          key: crypto.randomUUID(),
+          insumo_id: i.id,
+          texto: i.nombre,
+          cantidad: String(cantidadSugerida(i)),
+          precio: p ? String(p.precio) : String(Math.round(i.costo_unitario * i.equivalencia)),
+          nuevo: null,
+        }
       })
-    setLineas(prev => [...prev.filter(l => l.insumo_id), ...nuevas, ...(nuevas.length ? [] : [{ insumo_id: '', cantidad: '', precio: '' }])])
-    if (nuevas.length === 0) setError(listaProveedor.size ? 'Nada de lo que vende este proveedor está bajo el mínimo.' : 'No hay insumos bajo el mínimo.')
+  }
+
+  function sugerir() {
+    const nuevas = lineasSugeridas(proveedorId, lineas)
+    setLineas(prev => [...prev.filter(l => l.insumo_id || l.nuevo), ...nuevas, ...(nuevas.length ? [] : [lineaVacia()])])
+    if (nuevas.length === 0) setError(listaProveedor.size ? 'Nada de lo que vende este proveedor hace falta reponer.' : 'No hay insumos para reponer.')
     else setError(null)
   }
 
@@ -359,38 +468,114 @@ function NuevaCompraModal({
   }))
   const total = valores.reduce((acc, l) => acc + (l.n > 0 && l.p >= 0 ? l.n * l.p : 0), 0)
 
+  function empezarNuevo(idx: number, nombre: string) {
+    const base = unidadesPara('kg')
+    cambiarLinea(idx, {
+      insumo_id: '',
+      texto: nombre.trim(),
+      nuevo: { categoria: categoriaPara(nombre), unidad_compra: 'kg', ...base },
+    })
+  }
+
   async function guardar() {
     setError(null)
     if (!proveedorId) return setError('Elegí el proveedor.')
-    const items = valores.filter(l => l.insumo_id).map(l => ({ insumo_id: l.insumo_id, cantidad: l.n, precio: l.p }))
+    const usadas = lineas.filter(l => l.insumo_id || l.nuevo || l.texto.trim())
+    if (!usadas.length) return setError('Agregá al menos un insumo.')
+    if (usadas.some(l => !l.insumo_id && !l.nuevo)) return setError(`Elegí «${usadas.find(l => !l.insumo_id && !l.nuevo)?.texto}» de la lista o crealo como insumo nuevo.`)
+    if (usadas.some(l => !(Number(l.cantidad.replace(',', '.')) > 0))) return setError('Revisá las cantidades.')
+    if (usadas.some(l => l.nuevo && !(Number(l.nuevo.equivalencia.replace(',', '.')) > 0))) return setError('Revisá cuánto trae cada unidad de compra.')
+
     setGuardando(true)
+    const resueltas = usadas.map(l => ({ ...l }))
+    const yaCreados = new Map<string, string>()
+    for (const l of resueltas) {
+      if (l.insumo_id || !l.nuevo) continue
+      const nombre = l.texto.trim()
+      const clave = nombre.toLowerCase()
+      const previo = yaCreados.get(clave) ?? catalogo.find(i => i.nombre.toLowerCase() === clave)?.id
+      if (previo) {
+        l.insumo_id = previo
+        l.nuevo = null
+        continue
+      }
+      const datos = l.nuevo
+      const precio = Number(l.precio.replace(',', '.'))
+      const equivalencia = Number(datos.equivalencia.replace(',', '.'))
+      const creado = await guardarInsumo({
+        nombre,
+        categoria: datos.categoria,
+        unidad: datos.unidad.trim(),
+        unidad_compra: datos.unidad_compra.trim(),
+        equivalencia,
+        stock_minimo: 0,
+        costo_compra: Number.isFinite(precio) && precio >= 0 ? precio : null,
+        notas: null,
+        stock_inicial: 0,
+      })
+      if (creado.error || !creado.id) {
+        setGuardando(false)
+        setError(creado.error ?? 'No se pudo crear el insumo.')
+        return
+      }
+      yaCreados.set(clave, creado.id)
+      l.insumo_id = creado.id
+      l.nuevo = null
+      setCatalogo(prev => prev.some(i => i.id === creado.id) ? prev : [...prev, {
+        id: creado.id!,
+        nombre,
+        categoria: datos.categoria,
+        unidad: datos.unidad,
+        unidad_compra: datos.unidad_compra,
+        equivalencia,
+        stock_actual: 0,
+        stock_minimo: 0,
+        costo_unitario: 0,
+        en_camino: 0,
+        consumo_diario: 0,
+      }])
+    }
+    setLineas(prev => prev.map(l => resueltas.find(r => r.key === l.key) ?? l))
+
+    if (editar) {
+      const e = await editarCompra(editar.id, {
+        proveedor_id: proveedorId,
+        items: resueltas.map(l => ({
+          insumo_id: l.insumo_id,
+          cantidad: Number(l.cantidad.replace(',', '.')),
+          precio: Number(l.precio.replace(',', '.')) || 0,
+        })),
+        pagada,
+        medio_pago: pagada ? medioPago : null,
+        comprobante: comprobante || null,
+        notas: notas || null,
+      })
+      setGuardando(false)
+      if (e.error) return setError(e.error)
+      return onSaved(`Compra #${e.numero} corregida${editar.estado === 'recibida' ? '. El stock se recalculó' : ''}.`, null)
+    }
+
     const r = await crearCompra({
       proveedor_id: proveedorId,
-      items,
-      recibida: yaLlego,
+      items: resueltas.map(l => ({
+        insumo_id: l.insumo_id,
+        cantidad: Number(l.cantidad.replace(',', '.')),
+        precio: Number(l.precio.replace(',', '.')) || 0,
+      })),
+      recibida: true,
       fecha: null,
-      pagada: yaLlego && pagada,
-      medio_pago: yaLlego && pagada ? medioPago : null,
+      pagada,
+      medio_pago: pagada ? medioPago : null,
       comprobante: comprobante || null,
       notas: notas || null,
     })
     setGuardando(false)
     if (r.error) return setError(r.error)
-
-    const wa = !yaLlego && proveedor
-      ? linkWhatsApp(proveedor.telefono, mensajePedido({
-          proveedor_contacto: proveedor.contacto,
-          items: items.map(i => {
-            const ins = insumosPorId.get(i.insumo_id)
-            return { nombre: ins?.nombre ?? '', cantidad_pedida: i.cantidad, unidad_compra: ins?.unidad_compra ?? '' }
-          }),
-        }))
-      : null
-    onSaved(yaLlego ? `Compra #${r.numero} cargada y stock actualizado.` : `Pedido #${r.numero} a ${proveedor?.nombre} guardado. Cuando llegue, tocá "Recibir".`, wa)
+    onSaved(`Compra #${r.numero} cargada. Quedó en el stock de ${proveedor?.nombre}.`, null)
   }
 
   return (
-    <Modal open titulo="Nueva compra" onClose={onClose} ancho="max-w-3xl">
+    <Modal open titulo={editar ? `Editar compra #${editar.numero}` : 'Nueva compra'} onClose={onClose} ancho="max-w-3xl">
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
           <Campo label="Proveedor">
@@ -399,12 +584,8 @@ function NuevaCompraModal({
               {form.proveedores.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
             </select>
           </Campo>
-          {proveedor && (
-            <div className="text-xs text-[var(--ink-soft)] space-y-0.5 sm:pt-5">
-              {proveedor.dias_entrega && <p>Entrega: {proveedor.dias_entrega}{proveedor.demora_prometida_horas != null ? ` · tarda ${duracionHoras(proveedor.demora_prometida_horas)}` : ''}</p>}
-              {proveedor.condicion_pago && <p>Pago: {proveedor.condicion_pago}</p>}
-              {proveedor.pedido_minimo ? <p>Pedido mínimo: {pesos(proveedor.pedido_minimo)}</p> : null}
-            </div>
+          {proveedor?.condicion_pago && (
+            <p className="text-xs text-[var(--ink-soft)] sm:pt-5">Pago: {proveedor.condicion_pago}</p>
           )}
         </div>
 
@@ -415,81 +596,102 @@ function NuevaCompraModal({
           </div>
           <div className="space-y-2">
             {valores.map((l, idx) => {
-              const ins = insumosPorId.get(l.insumo_id)
-              const mejor = l.insumo_id ? masBarato(l.insumo_id) : undefined
-              const mejorProv = mejor && mejor.proveedor_id !== proveedorId ? form.proveedores.find(p => p.id === mejor.proveedor_id) : undefined
-              const ahorro = mejorProv && l.p > mejor!.precio ? ((l.p - mejor!.precio) / l.p) * 100 : 0
+              const ins = l.nuevo
+                ? { unidad: l.nuevo.unidad, unidad_compra: l.nuevo.unidad_compra, equivalencia: Number(l.nuevo.equivalencia.replace(',', '.')) || 1, stock_actual: 0, stock_minimo: 0 }
+                : insumosPorId.get(l.insumo_id)
               return (
-                <div key={idx} className="rounded-lg border border-[var(--paper-line)] p-2.5">
-                  <div className="grid grid-cols-12 gap-2 items-center">
-                    <select className="input input-sm col-span-12 sm:col-span-5" value={l.insumo_id} onChange={e => cambiarLinea(idx, { insumo_id: e.target.value })}>
-                      <option value="">Elegir insumo...</option>
-                      {insumosOrdenados.map(i => (
-                        <option key={i.id} value={i.id}>{i.nombre}{listaProveedor.has(i.id) ? '' : proveedorId ? ' (no está en su lista)' : ''}</option>
-                      ))}
-                    </select>
-                    <div className="col-span-5 sm:col-span-3 flex items-center gap-1">
-                      <input className="input input-sm" inputMode="decimal" placeholder="Cant." value={l.cantidad} onChange={e => cambiarLinea(idx, { cantidad: e.target.value })} />
-                      <span className="text-xs text-[var(--ink-soft)] whitespace-nowrap">{ins?.unidad_compra ?? ''}</span>
+                <div key={l.key} className="rounded-lg border border-[var(--paper-line)] p-2.5 space-y-2">
+                  <ElegirInsumo
+                    insumoId={l.insumo_id}
+                    texto={l.texto}
+                    nuevo={!!l.nuevo}
+                    insumos={catalogo}
+                    habituales={habituales}
+                    onTexto={texto => cambiarLinea(idx, { texto })}
+                    onElegir={ins => cambiarLinea(idx, { insumo_id: ins.id, texto: ins.nombre, nuevo: null })}
+                    onCrear={nombre => empezarNuevo(idx, nombre)}
+                  />
+                  {l.nuevo && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <Campo label="Categoría">
+                        <select className="input input-sm" value={l.nuevo.categoria} onChange={e => cambiarLinea(idx, { nuevo: { ...l.nuevo!, categoria: e.target.value } })}>
+                          {CATEGORIAS_INSUMO.map(c => <option key={c} value={c}>{c}</option>)}
+                        </select>
+                      </Campo>
+                      <Campo label="Se compra en">
+                        <select
+                          className="input input-sm"
+                          value={l.nuevo.unidad_compra}
+                          onChange={e => {
+                            const unidad_compra = e.target.value
+                            const u = unidadesPara(unidad_compra)
+                            cambiarLinea(idx, { nuevo: { ...l.nuevo!, unidad_compra, ...u } })
+                          }}
+                        >
+                          {UNIDADES_COMPRA.map(u => <option key={u} value={u}>{u}</option>)}
+                        </select>
+                      </Campo>
+                      <Campo label="En el stock">
+                        <select className="input input-sm" value={l.nuevo.unidad} onChange={e => cambiarLinea(idx, { nuevo: { ...l.nuevo!, unidad: e.target.value } })}>
+                          {UNIDADES_STOCK.map(u => <option key={u} value={u}>{u}</option>)}
+                        </select>
+                      </Campo>
+                      <Campo label="Trae">
+                        <input
+                          className="input input-sm"
+                          inputMode="decimal"
+                          value={l.nuevo.equivalencia}
+                          onChange={e => cambiarLinea(idx, { nuevo: { ...l.nuevo!, equivalencia: e.target.value } })}
+                        />
+                      </Campo>
                     </div>
-                    <div className="col-span-5 sm:col-span-3 flex items-center gap-1">
-                      <span className="text-xs text-[var(--ink-soft)]">$</span>
-                      <input className="input input-sm" inputMode="decimal" placeholder="Precio" value={l.precio} onChange={e => cambiarLinea(idx, { precio: e.target.value })} />
-                    </div>
-                    <button onClick={() => setLineas(prev => prev.filter((_, i) => i !== idx))} className="col-span-2 sm:col-span-1 text-[var(--ink-soft)] hover:text-[var(--danger)] text-lg" aria-label="Quitar">×</button>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <input className="input input-sm w-28" inputMode="decimal" placeholder="Cant." value={l.cantidad} onChange={e => cambiarLinea(idx, { cantidad: e.target.value })} />
+                    <span className="text-xs text-[var(--ink-soft)] whitespace-nowrap min-w-12">{ins?.unidad_compra || '—'}</span>
+                    <span className="text-xs text-[var(--ink-soft)]">$</span>
+                    <input className="input input-sm w-32" inputMode="decimal" placeholder="Precio" value={l.precio} onChange={e => cambiarLinea(idx, { precio: e.target.value })} />
+                    <button onClick={() => setLineas(prev => prev.length === 1 ? [lineaVacia()] : prev.filter(x => x.key !== l.key))} className="ml-auto text-[var(--ink-soft)] hover:text-[var(--danger)] text-lg" aria-label="Quitar">×</button>
                   </div>
-                  {ins && (
-                    <div className="flex flex-wrap gap-x-4 gap-y-0.5 mt-1.5 text-[11px] text-[var(--ink-soft)]">
+                  {ins && (l.insumo_id || l.nuevo) && (
+                    <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[var(--ink-soft)]">
+                      {l.nuevo && <span>1 {l.nuevo.unidad_compra} = {l.nuevo.equivalencia || '—'} {l.nuevo.unidad}</span>}
                       {l.n > 0 && ins.equivalencia !== 1 && <span>= <b className="text-[var(--ink)]">{cantidad(l.n * ins.equivalencia, ins.unidad)}</b> al stock</span>}
-                      <span>Hay {cantidad(ins.stock_actual, ins.unidad)} (mín. {cantidad(ins.stock_minimo, ins.unidad)})</span>
+                      {l.insumo_id && <span>Hay {cantidad(ins.stock_actual, ins.unidad)}</span>}
                       {l.n > 0 && l.p > 0 && <span>Subtotal {pesos(l.n * l.p)}</span>}
-                      {ahorro >= 1 && mejorProv && (
-                        <span className="text-[var(--danger)] font-semibold">{mejorProv.nombre} lo tiene a {pesos(mejor!.precio)} ({num(ahorro, 0)}% menos)</span>
-                      )}
                     </div>
                   )}
                 </div>
               )
             })}
           </div>
-          <button onClick={() => setLineas(prev => [...prev, { insumo_id: '', cantidad: '', precio: '' }])} className="btn btn-sm mt-2">+ Agregar insumo</button>
+          <button onClick={() => setLineas(prev => [...prev, lineaVacia()])} className="btn btn-sm mt-2">+ Agregar insumo</button>
         </div>
 
         <div className="rounded-lg bg-[var(--paper)] p-3 space-y-3">
-          <div className="flex gap-2">
-            <button onClick={() => setYaLlego(true)} className={`btn btn-sm flex-1 ${yaLlego ? 'btn-primary' : ''}`}>Ya llegó: sumar al stock</button>
-            <button onClick={() => setYaLlego(false)} className={`btn btn-sm flex-1 ${!yaLlego ? 'btn-primary' : ''}`}>Es un pedido: todavía no llegó</button>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input type="checkbox" checked={pagada} onChange={e => setPagada(e.target.checked)} /> Ya está pagada
+            </label>
+            {pagada && (
+              <select className="input input-sm w-auto" value={medioPago} onChange={e => setMedioPago(e.target.value)}>
+                {Object.entries(MEDIOS_PAGO).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            )}
+            <input className="input input-sm flex-1 min-w-[150px]" placeholder="N° de factura o remito (opcional)" value={comprobante} onChange={e => setComprobante(e.target.value)} />
           </div>
-          {yaLlego ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <input type="checkbox" checked={pagada} onChange={e => setPagada(e.target.checked)} /> Ya está pagada
-              </label>
-              {pagada && (
-                <select className="input input-sm w-auto" value={medioPago} onChange={e => setMedioPago(e.target.value)}>
-                  {Object.entries(MEDIOS_PAGO).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                </select>
-              )}
-              <input className="input input-sm flex-1 min-w-[150px]" placeholder="N° de factura o remito (opcional)" value={comprobante} onChange={e => setComprobante(e.target.value)} />
-            </div>
-          ) : (
-            <p className="text-xs text-[var(--ink-soft)]">
-              Queda como pendiente. Así se mide cuánto tarda el proveedor de verdad. Después de guardarla podés mandarle el pedido por WhatsApp.
-            </p>
-          )}
           <input className="input input-sm" placeholder="Notas (opcional)" value={notas} onChange={e => setNotas(e.target.value)} />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-lg font-bold tabular">Total {pesos(total)}</p>
-            {proveedor?.pedido_minimo && total > 0 && total < proveedor.pedido_minimo ? (
-              <p className="text-xs text-[var(--warn)]">No llega al pedido mínimo de {pesos(proveedor.pedido_minimo)}</p>
-            ) : null}
+            <p className="text-lg font-bold tabular">Costo {pesos(total)}</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap justify-end">
             <button onClick={onClose} className="btn">Cancelar</button>
-            <button onClick={guardar} disabled={guardando} className="btn btn-primary">{guardando ? 'Guardando...' : yaLlego ? 'Guardar y sumar al stock' : 'Guardar pedido'}</button>
+            <button onClick={() => guardar()} disabled={guardando} className="btn btn-primary">
+              {guardando ? 'Guardando...' : 'Guardar compra'}
+            </button>
           </div>
         </div>
         <MensajeError error={error} />
@@ -498,64 +700,67 @@ function NuevaCompraModal({
   )
 }
 
-function RecibirModal({ compra, onClose, onSaved }: { compra: CompraFila; onClose: () => void; onSaved: () => void }) {
-  const [items, setItems] = useState(compra.items.map(i => ({ id: i.id, recibida: String(i.cantidad_pedida), precio: String(i.precio) })))
-  const [guardando, setGuardando] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+function ElegirInsumo({
+  insumoId,
+  texto,
+  nuevo,
+  insumos,
+  habituales,
+  onTexto,
+  onElegir,
+  onCrear,
+}: {
+  insumoId: string
+  texto: string
+  nuevo: boolean
+  insumos: DatosFormCompra['insumos']
+  habituales: DatosFormCompra['insumos']
+  onTexto: (texto: string) => void
+  onElegir: (ins: DatosFormCompra['insumos'][number]) => void
+  onCrear: (nombre: string) => void
+}) {
+  const [q, setQ] = useState('')
+  const habitualesIds = new Set(habituales.map(i => i.id))
+  const filtro = q.trim().toLowerCase()
+  const visibles = insumos
+    .filter(i => i.id === insumoId || !filtro || i.nombre.toLowerCase().includes(filtro))
+    .sort((a, b) => Number(habitualesIds.has(b.id)) - Number(habitualesIds.has(a.id)) || a.nombre.localeCompare(b.nombre, 'es'))
 
-  const total = items.reduce((acc, i) => acc + (Number(i.recibida.replace(',', '.')) || 0) * (Number(i.precio.replace(',', '.')) || 0), 0)
-
-  async function guardar() {
-    setGuardando(true)
-    const r = await recibirCompra(
-      compra.id,
-      items.map(i => ({ id: i.id, cantidad_recibida: Number(i.recibida.replace(',', '.')), precio: Number(i.precio.replace(',', '.')) })),
-      null
+  if (nuevo) {
+    return (
+      <div>
+        <input className="input input-sm" value={texto} onChange={e => onTexto(e.target.value)} placeholder="Nombre del insumo" />
+        <p className="text-[11px] text-[var(--gold)] mt-1">Se da de alta con esta compra</p>
+      </div>
     )
-    setGuardando(false)
-    if (r.error) return setError(r.error)
-    onSaved()
   }
 
   return (
-    <Modal
-      open
-      titulo={`Recibir compra #${compra.numero}`}
-      subtitulo={`${compra.proveedor} · pedida ${fecha(compra.pedida_en)} · hace ${duracionHoras(compra.horas)}`}
-      onClose={onClose}
-      ancho="max-w-2xl"
-    >
-      <div className="space-y-3">
-        <p className="text-xs text-[var(--ink-soft)]">Corregí lo que no llegó completo y el precio si la factura vino distinta.</p>
-        <table className="tabla">
-          <thead><tr><th>Insumo</th><th className="num">Pedido</th><th>Llegó</th><th>Precio</th></tr></thead>
-          <tbody>
-            {compra.items.map((i, idx) => (
-              <tr key={i.id}>
-                <td>{i.nombre}</td>
-                <td className="num tabular">{num(i.cantidad_pedida)} {i.unidad_compra}</td>
-                <td>
-                  <input className="input input-sm w-24" inputMode="decimal" value={items[idx].recibida}
-                    onChange={e => setItems(prev => prev.map((x, j) => (j === idx ? { ...x, recibida: e.target.value } : x)))} />
-                </td>
-                <td>
-                  <input className="input input-sm w-28" inputMode="decimal" value={items[idx].precio}
-                    onChange={e => setItems(prev => prev.map((x, j) => (j === idx ? { ...x, precio: e.target.value } : x)))} />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className="text-sm">Total a pagar: <b className="tabular">{pesos(total)}</b></p>
-        <p className="text-xs text-[var(--ink-soft)]">
-          Se suma al stock en {plural('unidad', 2)} de uso (por ejemplo kg de carne → bollos) y se registra la hora de llegada para medir la demora.
-        </p>
-        <MensajeError error={error} />
-        <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="btn">Cancelar</button>
-          <button onClick={guardar} disabled={guardando} className="btn btn-primary">{guardando ? 'Guardando...' : 'Confirmar recepción'}</button>
-        </div>
-      </div>
-    </Modal>
+    <div className="space-y-1.5">
+      <select
+        className="input input-sm"
+        value={insumoId}
+        onChange={e => {
+          const ins = insumos.find(i => i.id === e.target.value)
+          if (ins) onElegir(ins)
+        }}
+      >
+        <option value="">Elegir insumo...</option>
+        {visibles.map(i => (
+          <option key={i.id} value={i.id}>{i.nombre} · {i.unidad_compra}</option>
+        ))}
+      </select>
+      <input
+        className="input input-sm"
+        placeholder="Buscar por nombre"
+        value={q}
+        onChange={e => setQ(e.target.value)}
+      />
+      {filtro && !insumos.some(i => i.nombre.toLowerCase().includes(filtro)) && (
+        <button type="button" onClick={() => onCrear(q.trim())} className="text-xs link text-left">
+          No está en el stock. Cargar «{q.trim()}»
+        </button>
+      )}
+    </div>
   )
 }

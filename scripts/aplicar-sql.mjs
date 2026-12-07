@@ -1,5 +1,5 @@
 // Aplica uno o más archivos .sql contra la base de DATABASE_URL (por ejemplo, Supabase).
-//   node --env-file=.env.local scripts/aplicar-sql.mjs db/schema.sql db/seed_menu.sql
+//   node --env-file=.env.local scripts/aplicar-sql.mjs supabase/seed_menu.sql
 import pg from 'pg'
 import fs from 'node:fs'
 

@@ -1,7 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { verifySession } from '@/lib/dal'
+import { requireRol } from '@/lib/dal'
 import { mensajeError, tx } from '@/lib/db'
 import { TAMANOS } from '@/lib/catalogo'
 
@@ -19,7 +19,7 @@ export interface ConfigFidelidad {
 }
 
 export async function guardarConfigFidelidad(d: ConfigFidelidad): Promise<{ ok?: true; error?: string }> {
-  await verifySession()
+  await requireRol('dueno')
   if (!Number.isInteger(d.compras_necesarias) || d.compras_necesarias < 1 || d.compras_necesarias > 100) {
     return { error: 'La cantidad de compras tiene que estar entre 1 y 100.' }
   }

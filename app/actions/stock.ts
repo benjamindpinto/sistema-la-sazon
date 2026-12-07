@@ -1,7 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { verifySession } from '@/lib/dal'
+import { requireRol } from '@/lib/dal'
 import { mensajeError, tx } from '@/lib/db'
 
 export interface DatosInsumo {
@@ -28,7 +28,7 @@ function validar(d: DatosInsumo): string | null {
 }
 
 export async function guardarInsumo(d: DatosInsumo, id?: string): Promise<Resultado> {
-  await verifySession()
+  await requireRol('dueno')
   const err = validar(d)
   if (err) return { error: err }
 
@@ -69,7 +69,7 @@ export async function guardarInsumo(d: DatosInsumo, id?: string): Promise<Result
 }
 
 export async function toggleInsumo(id: string, activo: boolean): Promise<Resultado> {
-  await verifySession()
+  await requireRol('dueno')
   try {
     await tx(c => c.query('update insumos set activo = $2 where id = $1', [id, activo]))
     revalidatePath('/', 'layout')
@@ -81,7 +81,7 @@ export async function toggleInsumo(id: string, activo: boolean): Promise<Resulta
 
 // Conteo físico: se carga lo que hay de verdad y el sistema registra la diferencia
 export async function ajustarStock(id: string, conteo: number, nota: string | null): Promise<Resultado & { diferencia?: number }> {
-  await verifySession()
+  await requireRol('dueno')
   if (!Number.isFinite(conteo) || conteo < 0) return { error: 'Cargá una cantidad válida (0 o más).' }
   try {
     const diferencia = await tx(async c => {
@@ -105,7 +105,7 @@ export async function ajustarStock(id: string, conteo: number, nota: string | nu
 }
 
 export async function registrarMerma(id: string, cantidad: number, motivo: string | null): Promise<Resultado> {
-  await verifySession()
+  await requireRol('dueno')
   if (!Number.isFinite(cantidad) || cantidad <= 0) return { error: 'La cantidad tiene que ser mayor a cero.' }
   try {
     await tx(c => c.query(

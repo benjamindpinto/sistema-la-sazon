@@ -4,6 +4,7 @@ export type Tamano = 'simple' | 'doble' | 'triple'
 export const TAMANOS: Tamano[] = ['simple', 'doble', 'triple']
 
 export const CATEGORIAS: Record<string, { label: string; tamanos: Partial<Record<Tamano, string>> }> = {
+  promo:          { label: 'Promos del día',  tamanos: { simple: 'Combo' } },
   hamburguesa:    { label: 'Hamburguesitas',  tamanos: { simple: 'Simple', doble: 'Doble', triple: 'Triple' } },
   pizzita:        { label: 'Pizzitas',        tamanos: { simple: '4 porc.', doble: '8 porc.' } },
   acompanamiento: { label: 'Acompañamientos', tamanos: { simple: 'Chica', doble: 'Grande' } },
@@ -37,13 +38,12 @@ export function precioDe(p: PreciosProducto | undefined | null, tamano: string):
   return p.precio_simple
 }
 
-export const ESTADOS_VENTA = ['pendiente', 'confirmado', 'en_preparacion', 'en_camino', 'entregado', 'cancelado'] as const
-export const ESTADOS_ACTIVOS = ['pendiente', 'confirmado', 'en_preparacion', 'en_camino']
+export const ESTADOS_VENTA = ['pendiente', 'en_preparacion', 'en_camino', 'entregado', 'cancelado'] as const
+export const ESTADOS_ACTIVOS = ['pendiente', 'en_preparacion', 'en_camino']
 
 export const ESTADO_LABEL: Record<string, string> = {
   pendiente: 'Pendiente',
-  confirmado: 'Confirmado',
-  en_preparacion: 'En preparación',
+  en_preparacion: 'En cocina',
   en_camino: 'En camino',
   entregado: 'Entregado',
   cancelado: 'Cancelado',
@@ -51,7 +51,6 @@ export const ESTADO_LABEL: Record<string, string> = {
 
 export const ESTADO_COLOR: Record<string, string> = {
   pendiente: 'chip-warn',
-  confirmado: 'chip-info',
   en_preparacion: 'chip-warn',
   en_camino: 'chip-info',
   entregado: 'chip-ok',
